@@ -130,10 +130,18 @@
             </select>
           </label>
           <div id="s-custom-block" hidden>
+            <div class="quickfill">
+              <span class="note">Quick fill:</span>
+              <span id="s-quickfill" class="chips"></span>
+            </div>
             <label class="field">
               <span>API address</span>
               <input id="s-baseurl" type="url" placeholder="https://api.openai.com/v1" spellcheck="false" />
             </label>
+            <p class="note" id="s-gateway-note">
+              Using a program on this computer (FreeLLMAPI, Ollama, LM Studio)? Your browser may ask to let this site reach other apps on your device: choose Allow.
+              Many of these programs also refuse requests from websites. The README section “Use a free local gateway” explains how to allow this site, or how to run this app on your computer.
+            </p>
           </div>
           <div id="s-key-block">
             <label class="field">
@@ -143,7 +151,7 @@
             <label class="check"><input id="s-remember" type="checkbox" /> Remember the key on this device</label>
             <p class="note">
               Your key stays in this browser. It is sent only to the AI service you chose, never to this website (there is no server). Set a spending limit on the key.
-              <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">Get an OpenRouter key</a>.
+              <span id="s-key-help"><a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">Get an OpenRouter key</a>.</span>
             </p>
           </div>
           <div class="row">

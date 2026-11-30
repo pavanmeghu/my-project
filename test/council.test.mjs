@@ -276,3 +276,19 @@ test("a project description is required", async () => {
   await assert.rejects(runCouncil({ project: { description: "  " }, provider: createMockProvider() }), /Describe the project/);
   await assert.rejects(runCouncil({ project }), /No AI provider/);
 });
+
+test("the record shows the model that actually answered, which differs from the one asked for when a router picks", async () => {
+  const routed = ["router/fast-1", "router/big-2", "router/mid-3"];
+  let n = 0;
+  const base = scripted();
+  const provider = {
+    chat: async (args) => {
+      const reply = await base.chat(args);
+      return { ...reply, model: routed[n++ % routed.length] };
+    },
+  };
+  const result = await run(provider, { preset: "single", singleModel: "auto" });
+  assert.ok(result.members.every((m) => m.model === "auto"), "the plan says 'auto'");
+  const answered = new Set(Object.values(result.openings).map((o) => o.model));
+  assert.deepEqual([...answered].sort(), [...routed].sort(), "each statement names the model that wrote it");
+});

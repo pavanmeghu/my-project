@@ -2,10 +2,46 @@
 
 import { MEMBERS } from "../src/members.js";
 import { FALLBACK_MODEL, OPENROUTER_BASE_URL, PRESETS, SCRIBE_MODELS, resolveScribeModel, resolveSeatModels } from "../src/models.js";
-import { createProvider, fetchModelCatalog } from "../src/providers.js";
+import { createProvider, fetchModelCatalog, normalizeBaseUrl } from "../src/providers.js";
 import { RULES } from "../src/tally.js";
 import { $, h } from "./dom.js";
 import { DEFAULT_SETTINGS } from "./storage.js";
+
+// One-click starting points for programs that run on this computer and speak the OpenAI chat format.
+const GATEWAYS = [
+  {
+    id: "freellmapi",
+    label: "FreeLLMAPI",
+    baseUrl: "http://127.0.0.1:31415/v1",
+    model: "auto",
+    concurrency: 3,
+    note: "FreeLLMAPI: the model “auto” lets the gateway pick the best free model for each request. Use the gateway key from its Keys page. The gateway only accepts web pages it knows: open this app at http://127.0.0.1:5173 (see the README), or the gateway will refuse it.",
+  },
+  {
+    id: "ollama",
+    label: "Ollama",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "",
+    concurrency: 2,
+    note: "Ollama: type the name of a model you have downloaded. No key is needed. Local programs usually have to be told to accept requests from websites (see the README).",
+  },
+  {
+    id: "lmstudio",
+    label: "LM Studio",
+    baseUrl: "http://127.0.0.1:1234/v1",
+    model: "",
+    concurrency: 2,
+    note: "LM Studio: start its local server, load a model and type that model's name. Local programs usually have to be told to accept requests from websites (see the README).",
+  },
+];
+
+const safeNormalize = (value) => {
+  try {
+    return normalizeBaseUrl(value);
+  } catch {
+    return "";
+  }
+};
 
 export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
   const dialog = $("#dlg-settings");
@@ -13,9 +49,12 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
   const el = {
     provider: $("#s-provider"),
     baseUrl: $("#s-baseurl"),
+    gatewayNote: $("#s-gateway-note"),
+    quickfill: $("#s-quickfill"),
     customBlock: $("#s-custom-block"),
     keyBlock: $("#s-key-block"),
     key: $("#s-key"),
+    keyHelp: $("#s-key-help"),
     remember: $("#s-remember"),
     test: $("#btn-test"),
     testResult: $("#test-result"),
@@ -36,9 +75,10 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     notice: $("#settings-notice"),
   };
 
+  const defaultGatewayNote = el.gatewayNote.textContent;
   let draft = structuredClone(DEFAULT_SETTINGS);
-  let catalog = null; // Set of model ids OpenRouter currently offers
-  let catalogRequested = false;
+  let catalog = null; // Set of model ids OpenRouter currently offers (only used to flag unknown names on OpenRouter)
+  let catalogFor = ""; // which connection the loaded model list belongs to
 
   el.preset.append(...PRESETS.map((p) => h("option", { value: p.id }, p.label)));
   el.rule.append(...Object.entries(RULES).map(([id, rule]) => h("option", { value: id }, `${rule.label}: ${rule.text}`)));
@@ -90,17 +130,19 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     el.customBlock.hidden = provider !== "custom";
     el.keyBlock.hidden = provider === "demo";
     el.test.disabled = provider === "demo";
+    el.keyHelp.hidden = provider !== "openrouter";
+    el.key.placeholder = provider === "custom" ? "The key for this service (leave empty if it needs none)" : "sk-or-v1-…";
 
     if (provider === "custom") draft.preset = "single";
     el.preset.value = draft.preset;
     el.preset.disabled = provider === "custom";
     el.singleBlock.hidden = draft.preset !== "single";
-    el.seats.hidden = draft.preset === "single";
+    el.seats.hidden = provider === "demo";
 
     const preset = PRESETS.find((p) => p.id === draft.preset);
     el.presetHint.textContent =
       provider === "custom"
-        ? "With another service, type the model name that service uses. The built-in plans use OpenRouter model names."
+        ? "With another service, type the model name that service uses (a gateway such as FreeLLMAPI also understands “auto”, which lets it choose). The built-in plans use OpenRouter model names. You can still choose a different model for any seat below."
         : provider === "demo"
           ? "Demo mode ignores these choices: no real AI is called."
           : (preset?.hint ?? "");
@@ -123,21 +165,56 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     renderScribe();
   }
 
+  // The model list comes from OpenRouter, or from the other service you chose (using your key, if it wants one).
   async function loadCatalog() {
-    if (catalogRequested) return;
-    catalogRequested = true;
-    el.catalogNote.textContent = "Loading OpenRouter's model list…";
+    if (draft.provider === "demo") return;
+    const custom = draft.provider === "custom";
+    const baseUrl = custom ? safeNormalize(el.baseUrl.value) : OPENROUTER_BASE_URL;
+    if (!baseUrl) {
+      catalogFor = "";
+      catalog = null;
+      el.datalist.replaceChildren();
+      el.catalogNote.textContent = "";
+      return;
+    }
+    const apiKey = custom ? el.key.value.trim() : "";
+    const wanted = `${baseUrl}|${apiKey ? "key" : ""}`;
+    if (catalogFor === wanted) return; // already loaded (or loading) for this connection
+    catalogFor = wanted;
+    el.catalogNote.textContent = custom ? "Loading the model list from this service…" : "Loading OpenRouter's model list…";
     try {
-      const models = await fetchModelCatalog();
-      catalog = new Set(models.map((m) => m.id));
+      const models = await fetchModelCatalog({ baseUrl, apiKey });
+      if (catalogFor !== wanted) return; // the connection was changed while this was loading
+      catalog = custom ? null : new Set(models.map((m) => m.id));
       el.datalist.replaceChildren(...models.map((m) => h("option", { value: m.id, label: m.name })));
-      el.catalogNote.textContent = `${models.length} models available on OpenRouter. A model highlighted in orange is not on that list; its seat would fall back to ${FALLBACK_MODEL}.`;
+      el.catalogNote.textContent = custom
+        ? `${models.length} models found on this service. The names are suggestions: you can type any name the service accepts.`
+        : `${models.length} models available on OpenRouter. A model highlighted in orange is not on that list; its seat would fall back to ${FALLBACK_MODEL}.`;
       onCatalog?.(catalog);
       markUnknown();
-    } catch {
-      catalogRequested = false; // try again next time the dialog opens
-      el.catalogNote.textContent = "Could not load OpenRouter's model list (offline?). You can still type any model name.";
+    } catch (err) {
+      if (catalogFor === wanted) catalogFor = ""; // try again next time
+      catalog = null;
+      el.catalogNote.textContent = custom
+        ? `Could not read the model list from this service${err.status === 401 ? " (it rejected the key)" : ""}. You can still type a model name. If it is a program on this computer, it may be switched off, or refusing requests from this site.`
+        : "Could not load OpenRouter's model list (offline?). You can still type any model name.";
     }
+  }
+
+  function applyGateway(gateway) {
+    el.baseUrl.value = gateway.baseUrl;
+    draft.baseUrl = gateway.baseUrl;
+    if (gateway.model || !el.single.value.trim()) {
+      el.single.value = gateway.model;
+      draft.singleModel = gateway.model;
+    }
+    el.concurrency.value = gateway.concurrency; // free and local programs prefer fewer requests at a time
+    el.gatewayNote.textContent = gateway.note;
+    showNotice("");
+    renderSeatRows();
+    renderScribe();
+    loadCatalog();
+    (gateway.model ? el.key : el.single).focus();
   }
 
   function showNotice(message, helpUrl) {
@@ -149,10 +226,11 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
   function collect() {
     const concurrency = Math.min(20, Math.max(1, Math.round(Number(el.concurrency.value) || DEFAULT_SETTINGS.concurrency)));
     const scribe = el.scribe.value.trim();
+    const typedUrl = el.baseUrl.value.trim();
     return {
       ...draft,
       provider: el.provider.value,
-      baseUrl: el.baseUrl.value.trim(),
+      baseUrl: safeNormalize(typedUrl) || typedUrl, // adds /v1 to a bare address such as http://127.0.0.1:31415
       singleModel: el.single.value.trim(),
       scribeModel: scribe && scribe !== scribeDefault() ? scribe : "",
       rule: el.rule.value,
@@ -234,6 +312,7 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     syncVisibility();
     renderSeatRows();
     renderScribe();
+    loadCatalog();
   });
   el.preset.addEventListener("change", () => {
     draft.preset = el.preset.value;
@@ -246,10 +325,18 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
   });
   el.single.addEventListener("input", () => {
     draft.singleModel = el.single.value.trim();
+    renderSeatRows(); // seats that have no model of their own follow the one for everyone
     renderScribe();
   });
+  el.baseUrl.addEventListener("change", () => {
+    el.gatewayNote.textContent = defaultGatewayNote;
+    loadCatalog();
+  });
+  el.key.addEventListener("change", loadCatalog);
   el.scribe.addEventListener("input", markUnknown);
   el.single.addEventListener("input", markUnknown);
+
+  el.quickfill.append(...GATEWAYS.map((gateway) => h("button", { type: "button", class: "chip-btn", onclick: () => applyGateway(gateway) }, gateway.label)));
 
   $("#btn-test").addEventListener("click", testConnection);
   $("#btn-save").addEventListener("click", save);

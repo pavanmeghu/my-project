@@ -688,6 +688,14 @@ input.unknown {
   gap: 6px;
 }
 
+.quickfill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .chip-btn {
   cursor: pointer;
   padding: 3px 11px;

@@ -9,7 +9,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const port = Number(process.env.PORT ?? 8080);
+// 5173 on purpose: it is one of the web addresses programs such as FreeLLMAPI already accept requests from,
+// so the app can talk to them on this computer without changing anything on their side.
+const port = Number(process.env.PORT ?? 5173);
 const host = process.env.HOST ?? "127.0.0.1";
 
 const TYPES = {

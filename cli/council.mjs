@@ -35,7 +35,8 @@ Options
 
 Connection (environment variables)
   OPENROUTER_API_KEY      your OpenRouter key (https://openrouter.ai/keys)
-  COUNCIL_BASE_URL        use another OpenAI-compatible service instead
+  COUNCIL_BASE_URL        use another OpenAI-compatible service instead, for example a local gateway
+                          such as FreeLLMAPI: http://127.0.0.1:31415/v1 (use with --model auto)
   COUNCIL_API_KEY         the key for that service (use with --model)
 `;
 
@@ -103,7 +104,8 @@ if (opt.demo) {
   provider = createMockProvider();
 } else if (process.env.COUNCIL_BASE_URL) {
   if (!opt.model) fail("With COUNCIL_BASE_URL you must also pass --model <name>.");
-  provider = createProvider({ baseUrl: process.env.COUNCIL_BASE_URL, apiKey: process.env.COUNCIL_API_KEY ?? "" });
+  // Free and local services rate-limit hard, so be more patient with them than with a paid one.
+  provider = createProvider({ baseUrl: process.env.COUNCIL_BASE_URL, apiKey: process.env.COUNCIL_API_KEY ?? "", retries: 6, backoffBaseMs: 2000 });
 } else if (process.env.OPENROUTER_API_KEY) {
   provider = createProvider({ baseUrl: OPENROUTER_BASE_URL, apiKey: process.env.OPENROUTER_API_KEY });
 } else {
@@ -112,7 +114,7 @@ if (opt.demo) {
 
 const options = opt.demo
   ? { preset: "single", singleModel: "demo (simulated)" }
-  : { preset, singleModel: opt.model ?? "" };
+  : { preset, singleModel: opt.model ?? "", ...(process.env.COUNCIL_BASE_URL ? { fallbackModel: opt.model } : {}) };
 
 const role = Object.fromEntries(MEMBERS.map((m) => [m.id, m.role]));
 const controller = new AbortController();

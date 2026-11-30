@@ -164,9 +164,11 @@ const emptyFeed = () => h("p", { class: "empty" }, "Nothing here yet. Put a proj
 function runOptions(demo) {
   const s = state.settings;
   const common = { rule: s.rule, veto: s.veto, region: s.region, language: s.language, concurrency: s.concurrency };
-  return demo
-    ? { ...common, preset: "single", singleModel: DEMO_MODEL, modelOverrides: {}, scribeModel: "" }
-    : { ...common, preset: s.preset, singleModel: s.singleModel, modelOverrides: s.modelOverrides, scribeModel: s.scribeModel };
+  if (demo) return { ...common, preset: "single", singleModel: DEMO_MODEL, modelOverrides: {}, scribeModel: "" };
+  const options = { ...common, preset: s.preset, singleModel: s.singleModel, modelOverrides: s.modelOverrides, scribeModel: s.scribeModel };
+  // Another service does not know the built-in fallback model, so a seat whose own model is missing there uses the one for everyone.
+  if (s.provider === "custom") options.fallbackModel = s.singleModel;
+  return options;
 }
 
 function prepareProvider() {
@@ -188,7 +190,8 @@ function prepareProvider() {
     settingsDialog.open("Enter the API address and the model name of your AI service.");
     return null;
   }
-  return { provider: createProvider({ baseUrl: s.baseUrl, apiKey: state.key }), options: runOptions(false) };
+  // Free and local services rate-limit hard, so be more patient with them than with a paid one.
+  return { provider: createProvider({ baseUrl: s.baseUrl, apiKey: state.key, retries: 6, backoffBaseMs: 2000 }), options: runOptions(false) };
 }
 
 function readProject() {

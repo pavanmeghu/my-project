@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ProviderError, createProvider } from "../src/providers.js";
+import { ProviderError, addressSpaceOf, createProvider, fetchModelCatalog, normalizeBaseUrl } from "../src/providers.js";
 
 // Each step answers one request; the last step repeats forever.
 function fakeFetch(...steps) {
@@ -207,4 +207,112 @@ test("only OpenRouter gets OpenRouter links in its errors", async () => {
 
 test("a very long provider message is shortened rather than flooding the screen", async () => {
   await assert.rejects(make(fakeFetch(failure(402, `Insufficient credits. ${"x".repeat(2000)}`))).chat({ model: "a/b", messages }), (err) => err.message.length < 600);
+});
+
+// ---------------------------------------------------------------- programs on this computer (local gateways)
+
+test("addresses are sorted into this computer, the local network, or the internet", () => {
+  for (const host of ["localhost", "127.0.0.1", "127.1.2.3", "[::1]", "::1", "foo.localhost"]) assert.equal(addressSpaceOf(host), "loopback", host);
+  for (const host of ["192.168.1.20", "10.0.0.5", "172.16.4.4", "172.31.255.1", "169.254.1.1", "printer.local", "fd12:3456::1", "fe80::1"]) assert.equal(addressSpaceOf(host), "local", host);
+  for (const host of ["openrouter.ai", "api.openai.com", "8.8.8.8", "172.32.0.1", "172.15.0.1", "192.169.0.1", "example.com"]) assert.equal(addressSpaceOf(host), undefined, host);
+});
+
+test("a bare address gets /v1; an address with a path is left alone", () => {
+  assert.equal(normalizeBaseUrl("http://127.0.0.1:31415"), "http://127.0.0.1:31415/v1");
+  assert.equal(normalizeBaseUrl("http://127.0.0.1:31415/"), "http://127.0.0.1:31415/v1");
+  assert.equal(normalizeBaseUrl("  http://127.0.0.1:11434/v1/ "), "http://127.0.0.1:11434/v1");
+  assert.equal(normalizeBaseUrl("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1");
+  assert.equal(normalizeBaseUrl("https://api.groq.com/openai/v1"), "https://api.groq.com/openai/v1");
+  assert.equal(normalizeBaseUrl("http://[::1]:1234"), "http://[::1]:1234/v1");
+});
+
+test("requests to a program on this computer or network are marked for the browser's permission check", async () => {
+  for (const [baseUrl, space] of [
+    ["http://127.0.0.1:31415", "loopback"],
+    ["http://localhost:11434/v1", "loopback"],
+    ["http://192.168.1.20:8000/v1", "local"],
+  ]) {
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+      seen.push({ url, space: init.targetAddressSpace });
+      return reply("hi")();
+    };
+    await createProvider({ baseUrl, apiKey: "k", fetchImpl }).chat({ model: "auto", messages });
+    assert.equal(seen[0].space, space, baseUrl);
+    assert.match(seen[0].url, /\/v1\/chat\/completions$/);
+  }
+  for (const baseUrl of ["https://openrouter.ai/api/v1", "https://api.example.com/v1"]) {
+    let init;
+    await createProvider({ baseUrl, fetchImpl: async (_url, i) => ((init = i), reply("hi")()) }).chat({ model: "x", messages });
+    assert.equal("targetAddressSpace" in init, false, `${baseUrl} is on the internet and must not carry the marker`);
+  }
+});
+
+test("a local program that is not running fails fast, in plain words", async () => {
+  const fetchImpl = fakeFetch(throwing(new TypeError("fetch failed")));
+  await assert.rejects(
+    createProvider({ baseUrl: "http://127.0.0.1:31415", apiKey: "k", fetchImpl, retries: 6, backoffBaseMs: 1 }).chat({ model: "auto", messages }),
+    (err) => err.code === "network" && /Is it running on this computer/.test(err.message) && /127\.0\.0\.1:31415/.test(err.message) && /Allow/.test(err.message),
+  );
+  assert.equal(fetchImpl.calls.length, 2, "one retry, not seven");
+});
+
+test("a model that caps its reply length: retry once with the limit it quotes", async () => {
+  const fetchImpl = fakeFetch(failure(400, "max_tokens is too large: 8000. This model supports at most 4096 completion tokens"), reply("ok"));
+  const out = await make(fetchImpl).chat({ model: "a/b", messages, maxTokens: 8000 });
+  assert.equal(out.text, "ok");
+  assert.deepEqual(fetchImpl.calls.map((c) => c.body.max_tokens), [8000, 4096]);
+});
+
+test("a reply-length error with no figure falls back to a common safe limit, and only once", async () => {
+  const fetchImpl = fakeFetch(failure(400, "Invalid value for max_tokens"));
+  await assert.rejects(make(fetchImpl).chat({ model: "a/b", messages, maxTokens: 8000 }), (err) => err.code === "token_limit");
+  assert.deepEqual(fetchImpl.calls.map((c) => c.body.max_tokens), [8000, 4096], "asked again at 4096, then stopped");
+});
+
+test("a 'context length' complaint is about the prompt, not the reply limit, and is not retried as one", async () => {
+  const fetchImpl = fakeFetch(failure(400, "This model's maximum context length is 8192 tokens, and max_tokens plus the prompt is larger"));
+  await assert.rejects(make(fetchImpl).chat({ model: "a/b", messages, maxTokens: 4000 }), (err) => err.code !== "token_limit");
+  assert.equal(fetchImpl.calls.length, 1);
+});
+
+test("a gateway that names a model with no provider behind it is treated as 'model not available' so the seat can fall back", async () => {
+  const fetchImpl = fakeFetch(failure(503, "Model 'foo' has no providers with an enabled key. Use 'auto' to auto-route."));
+  await assert.rejects(make(fetchImpl).chat({ model: "foo", messages }), (err) => err.code === "model_not_found" && !err.fatal);
+  assert.equal(fetchImpl.calls.length, 1, "not retried as an outage");
+});
+
+test("the model list: sends the key, adds /v1, skips models that cannot answer right now, and fills in missing names", async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, auth: init.headers?.Authorization, space: init.targetAddressSpace });
+    return new Response(
+      JSON.stringify({
+        object: "list",
+        data: [
+          { id: "auto", object: "model", available: true },
+          { id: "llama-3.3-70b", name: "Llama 3.3 70B", available: true, context_length: 131072 },
+          { id: "needs-a-key", available: false },
+          { id: "plain-openai-style", object: "model" },
+        ],
+      }),
+      { status: 200 },
+    );
+  };
+  const models = await fetchModelCatalog({ baseUrl: "http://127.0.0.1:31415", apiKey: "secret", fetchImpl });
+  assert.deepEqual(models.map((m) => m.id), ["auto", "llama-3.3-70b", "plain-openai-style"]);
+  assert.equal(models[0].name, "auto");
+  assert.equal(models[1].name, "Llama 3.3 70B");
+  assert.deepEqual(calls, [{ url: "http://127.0.0.1:31415/v1/models", auth: "Bearer secret", space: "loopback" }]);
+});
+
+test("the model list: a rejected key is reported with its status; OpenRouter's public list needs no key", async () => {
+  const denied = async () => new Response("{}", { status: 401 });
+  await assert.rejects(fetchModelCatalog({ baseUrl: "http://127.0.0.1:31415/v1", apiKey: "bad", fetchImpl: denied }), (err) => err.status === 401);
+
+  let init;
+  const open = async (_url, i) => ((init = i), new Response(JSON.stringify({ data: [{ id: "a/b", name: "A B" }] }), { status: 200 }));
+  const models = await fetchModelCatalog({ fetchImpl: open });
+  assert.equal(models[0].id, "a/b");
+  assert.equal(init.headers, undefined, "no key, no Authorization header");
 });

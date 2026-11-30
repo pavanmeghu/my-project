@@ -95,7 +95,7 @@ OpenRouter model names, checked against OpenRouter's live model list on 2026-11-
 
 - **Website (recommended):** <https://pavanmeghu.github.io/my-project/>. On a phone, use your browser's "Add to Home Screen".
 - **Any AI chat, no key:** press **Copy as one prompt** and paste it into ChatGPT, Claude, Gemini or any other assistant.
-- **On your computer:** `npm start`, then open <http://localhost:8080>. It needs Node 20 or newer and has no other dependencies.
+- **On your computer:** `npm start`, then open <http://127.0.0.1:5173>. It needs Node 20 or newer and has no other dependencies. (The port is 5173 on purpose: see "Use a free local gateway".)
 - **Command line:**
 
   ```bash
@@ -105,12 +105,53 @@ OpenRouter model names, checked against OpenRouter's live model list on 2026-11-
   ```
 
   The minutes are written to `council-output/` as Markdown and JSON. `node cli/council.mjs --help` lists every option, including `--rule`, `--veto`, `--region`, `--language`, `--model` and `--demo`.
-- **Another AI service:** in Settings choose "Another OpenAI-compatible service" (OpenAI, Google, xAI, DeepSeek, a local Ollama, and so on) and type the model name, or set `COUNCIL_BASE_URL`, `COUNCIL_API_KEY` and `--model` for the command line.
+- **Another AI service, or a free one:** in Settings choose "Another OpenAI-compatible service" (OpenAI, Google, xAI, DeepSeek, a local Ollama, a gateway such as FreeLLMAPI, and so on) and type the model name, or set `COUNCIL_BASE_URL`, `COUNCIL_API_KEY` and `--model` for the command line. For programs on your own computer, read the next section first.
+
+## Use a free local gateway (FreeLLMAPI, Ollama, LM Studio)
+
+No paid AI credit? A program on your own computer can supply the AI. [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) combines the free tiers of many providers behind one OpenAI-style address (by default `http://127.0.0.1:31415`) and chooses a model for you when you ask for the model `auto`. Ollama and LM Studio run models on your own machine.
+
+**Two things to know first.** (1) `127.0.0.1` means "this computer", so the council must run in a browser *on that computer*; it cannot be run from anywhere else. (2) Your browser, and the program itself, decide whether a web page may talk to it. FreeLLMAPI refuses every website except pages served from port 5173 on your computer, and any addresses you list in its `DASHBOARD_ORIGINS` setting. Pick one way:
+
+**Way 1: run the app on your computer (no change to the gateway).**
+1. Install [Node.js](https://nodejs.org) 20 or newer.
+2. Get the code: `git clone https://github.com/pavanmeghu/my-project`, or download it as a ZIP from GitHub and unzip it.
+3. In that folder run `npm start`, then open <http://127.0.0.1:5173> in Chrome or Edge. Use exactly this address and port: it is one the gateway already accepts.
+4. Settings → Connection → *Another OpenAI-compatible service* → press **FreeLLMAPI** (it fills in the address, the model `auto` and a gentle pace) → paste your gateway key (FreeLLMAPI's *Keys* page) → **Test connection** → **Save**.
+5. Describe the project and press **Convene the council**.
+
+**Way 2: use the website.** Tell the gateway to accept it, restart the gateway, then follow step 4 above on the website. FreeLLMAPI reads the address from its `DASHBOARD_ORIGINS` setting: set it to `https://pavanmeghu.github.io` (Windows: `setx DASHBOARD_ORIGINS https://pavanmeghu.github.io`, then quit and reopen FreeLLMAPI; if it still refuses, sign out of Windows and back in). Chrome and Edge will then ask whether the site may reach other apps on your device: choose **Allow**. I tested this path against a stand-in for the gateway, not against FreeLLMAPI itself, and not the Windows setting.
+
+**Way 3: the command line**, which has no browser rules to satisfy:
+
+```bash
+# Windows (Command Prompt)
+set COUNCIL_BASE_URL=http://127.0.0.1:31415/v1
+set COUNCIL_API_KEY=your-gateway-key
+node cli/council.mjs --model auto --concurrency 3 "Your project description"
+
+# macOS / Linux
+COUNCIL_BASE_URL=http://127.0.0.1:31415/v1 COUNCIL_API_KEY=your-gateway-key \
+  node cli/council.mjs --model auto --concurrency 3 "Your project description"
+```
+
+**What to expect**
+- Free models are slower and less consistent than paid ones. The app is patient with them: it waits when the gateway says every model is busy, asks again when a reply is not valid JSON, and writes shorter replies for models that cap them.
+- With `auto` the gateway picks the model for each request, so different seats are often answered by different free models. Each statement shows the model that really answered. You can also choose a model per seat in Settings (the list is read from the gateway).
+- A full council makes about 60 calls. If the gateway keeps saying "busy", lower *Seats speaking at once* in Settings.
+- Free providers may keep or train on what you send. Do not put anything confidential in a project description, and note that FreeLLMAPI itself describes the service as for personal experimentation.
+- Your gateway key only opens the gateway on your own computer. The app keeps it in your browser only if "Remember the key on this device" is ticked.
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| "Could not reach 127.0.0.1:31415. Is it running on this computer?" | The gateway is switched off, or the browser or the gateway refused the page. | Start the gateway. On the website, choose **Allow** if Chrome asks, and make sure the gateway accepts the site (Way 1 or 2). |
+| "The API key was rejected (401)" | The key is not the gateway's *unified* key. | Copy the key from the gateway's *Keys* page (it starts with `freellmapi-`), not a provider's key. |
+| A card says "fallback: … was unavailable" | You chose a model for that seat that the gateway cannot serve right now. | Nothing is broken: that seat used the model for everyone. Pick another model or leave it on `auto`. |
 
 ## Privacy and safety
 
 - **There is no server.** The website is static files. Your API key is stored only in your browser and is sent only to the AI service you chose. On a shared computer, untick "Remember the key on this device" (the key is then forgotten when you close the tab).
-- **Your project text goes to the AI providers** that run the models you picked (through OpenRouter). Do not paste anything confidential that you would not send to them.
+- **Your project text goes to the AI providers** that run the models you picked (through OpenRouter, or through a free gateway, which may pass it to any of many free providers). Do not paste anything confidential that you would not send to them.
 - Set a **spending limit** on your key. A session makes about 60 calls.
 - Everything a model writes is displayed as plain text, never as HTML, and the page has a strict Content-Security-Policy.
 - History is saved only in your browser. Use **Download .md / .json** to keep a copy elsewhere.

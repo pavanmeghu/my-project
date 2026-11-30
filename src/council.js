@@ -255,7 +255,8 @@ export async function runCouncil({ project, provider, members = MEMBERS, options
       usage.cost += reply.usage?.cost ?? 0;
 
       try {
-        return { data: normalize(extractJson(reply.text)), model: current, fellBackFrom };
+        // Record the model that really answered: with a router such as "auto" it differs from the one asked for.
+        return { data: normalize(extractJson(reply.text)), model: reply.model || current, fellBackFrom };
       } catch (err) {
         if (jsonRetries++ >= 1) throw new Error(`Could not read the reply (${err.message}).`);
         messages.push(

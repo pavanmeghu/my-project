@@ -12,8 +12,26 @@ const OPENROUTER_CREDITS_URL = "https://openrouter.ai/settings/credits";
 // A reply shorter than this would cut a seat's JSON answer off, so it is not worth asking for.
 const MIN_REPLY_TOKENS = 800;
 
+// A browser asks the user before a public website talks to a program on their own computer or network
+// ("Local Network Access"), and wants such requests marked as that. "loopback" is this computer; "local" is
+// the home or office network. Anything else returns undefined.
+export function addressSpaceOf(hostname) {
+  const host = String(hostname).toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\./.test(host)) return "loopback";
+  const privateV4 = /^(10\.|192\.168\.|169\.254\.)/.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+  if (privateV4 || host.endsWith(".local") || /^(fc|fd)[0-9a-f]{2}:/.test(host) || host.startsWith("fe80:")) return "local";
+  return undefined;
+}
+
+// Most OpenAI-compatible services live under /v1, so a bare address such as http://127.0.0.1:31415 means that.
+export function normalizeBaseUrl(url) {
+  const parsed = new URL(String(url).trim());
+  const path = parsed.pathname.replace(/\/+$/, "");
+  return `${parsed.origin}${path || "/v1"}`;
+}
+
 export class ProviderError extends Error {
-  constructor(message, { status, code, fatal = false, retryable = false, retryAfterMs, affordable, helpUrl } = {}) {
+  constructor(message, { status, code, fatal = false, retryable = false, retryAfterMs, affordable, helpUrl, numbers } = {}) {
     super(message);
     this.name = "ProviderError";
     this.status = status;
@@ -23,6 +41,7 @@ export class ProviderError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.affordable = affordable; // reply tokens the balance covers, when the provider says so (402)
     this.helpUrl = helpUrl; // a page where the problem can be fixed, when we know one
+    this.numbers = numbers; // figures quoted in the provider's message (used to learn a model's reply limit)
   }
 }
 
@@ -54,8 +73,16 @@ function classify(status, detail, model, retryAfterMs, openRouter = false) {
       helpUrl,
     });
   }
+  // Some models cap how long a reply may be ("max_tokens must be at most 4096"). Checked before the model test below,
+  // because those messages often mention "model" too.
+  if (status === 400 && /max[_ ]?(completion[_ ])?tokens|(maximum|max) (output|completion) tokens/i.test(detail) && !/context/i.test(detail)) {
+    const numbers = [...detail.matchAll(/\d[\d,]*/g)].map((m) => Number(m[0].replaceAll(",", ""))).filter(Boolean);
+    return new ProviderError(detail, { status, code: "token_limit", numbers });
+  }
   const modelProblem = /model/i.test(detail) && /(not found|does not exist|unknown|invalid|unavailable|no endpoints)/i.test(detail);
-  if (status === 404 || (status === 400 && modelProblem)) {
+  // A gateway answers 503 for a model whose providers have no key; that seat should use the fallback model instead.
+  const noProvider = status === 503 && /no providers|enabled key/i.test(detail);
+  if (status === 404 || noProvider || (status === 400 && modelProblem)) {
     return new ProviderError(`Model not available: ${model}. ${detail}`, { status, code: "model_not_found" });
   }
   if (status === 400 && /reasoning/i.test(detail)) {
@@ -83,9 +110,12 @@ export function createProvider({
   appTitle = "Round Table Council",
   backoffBaseMs = 1000,
 } = {}) {
-  const root = baseUrl.trim().replace(/\/+$/, "");
-  const host = new URL(root).host;
-  const isOpenRouter = /(^|\.)openrouter\.ai$/i.test(new URL(root).hostname);
+  const root = normalizeBaseUrl(baseUrl);
+  const { host, hostname } = new URL(root);
+  const isOpenRouter = /(^|\.)openrouter\.ai$/i.test(hostname);
+  const space = addressSpaceOf(hostname);
+  // A program on this computer that is not running will not start by itself: fail fast instead of waiting.
+  const networkRetries = space ? 1 : retries;
 
   async function once({ model, messages, maxTokens, signal, withReasoning }) {
     const controller = new AbortController();
@@ -111,6 +141,7 @@ export function createProvider({
         },
         body: JSON.stringify(body),
         signal: controller.signal,
+        ...(space ? { targetAddressSpace: space } : {}),
       });
 
       const raw = await response.text();
@@ -152,7 +183,12 @@ export function createProvider({
         if (timedOut) throw new ProviderError(`The model did not answer within ${Math.round(timeoutMs / 1000)} seconds.`, { code: "timeout", retryable: true });
         throw err;
       }
-      throw new ProviderError(`Could not reach ${host}. Check your connection and the API address.`, { code: "network", retryable: true });
+      throw new ProviderError(
+        space
+          ? `Could not reach ${host}. Is it running on this computer? On the website, your browser may also be blocking the request: choose Allow if it asks about reaching other apps on your device, and check that the program accepts requests from this site (see "Use a free local gateway" in the README).`
+          : `Could not reach ${host}. Check your connection and the API address.`,
+        { code: "network", retryable: true },
+      );
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", forwardAbort);
@@ -165,6 +201,7 @@ export function createProvider({
     let ceiling = Infinity; // set when the balance only covers a shorter reply
     let grown = false;
     let shrinks = 0;
+    let limited = false;
 
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw abortError();
@@ -189,6 +226,18 @@ export function createProvider({
             continue;
           }
         }
+        if (err.code === "token_limit" && !limited) {
+          // This model cannot write replies as long as we asked for. Use the limit it quotes, or a common safe one.
+          const quoted = (err.numbers ?? []).filter((n) => n >= MIN_REPLY_TOKENS && n < tokens);
+          const next = quoted.length ? Math.max(...quoted) : tokens > 4096 ? 4096 : 0;
+          if (next) {
+            tokens = next;
+            ceiling = next;
+            limited = true;
+            attempt--;
+            continue;
+          }
+        }
         if (err.code === "truncated") {
           const bigger = Math.min(tokens * 2, ceiling);
           if (!grown && bigger > tokens) {
@@ -199,7 +248,7 @@ export function createProvider({
           }
           err.retryable = false; // the same limit would cut the reply off again
         }
-        if (!err.retryable || attempt >= retries) throw err;
+        if (!err.retryable || attempt >= (err.code === "network" ? networkRetries : retries)) throw err;
         await sleep(err.retryAfterMs ?? Math.min(30_000, backoffBaseMs * 2 ** attempt) + Math.random() * Math.min(500, backoffBaseMs), signal);
       }
     }
@@ -208,18 +257,27 @@ export function createProvider({
   return { name: isOpenRouter ? "OpenRouter" : host, baseUrl: root, chat };
 }
 
-// The public model list (no key needed on OpenRouter). Used to warn about slugs that no longer exist.
-export async function fetchModelCatalog({ baseUrl = OPENROUTER_BASE_URL, fetchImpl = globalThis.fetch, signal } = {}) {
-  const response = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/models`, { signal });
-  if (!response.ok) throw new Error(`Model list request failed (${response.status})`);
+// The model list. OpenRouter's is public; other services usually want the key. Gateways such as FreeLLMAPI list
+// every model they know and tag each with `available`, so models that cannot answer right now are left out.
+export async function fetchModelCatalog({ baseUrl = OPENROUTER_BASE_URL, apiKey = "", fetchImpl = globalThis.fetch, signal } = {}) {
+  const root = normalizeBaseUrl(baseUrl);
+  const space = addressSpaceOf(new URL(root).hostname);
+  const response = await fetchImpl(`${root}/models`, {
+    signal,
+    ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+    ...(space ? { targetAddressSpace: space } : {}),
+  });
+  if (!response.ok) throw Object.assign(new Error(`Model list request failed (${response.status})`), { status: response.status });
   const { data } = await response.json();
-  return data.map((m) => ({
-    id: m.id,
-    name: m.name,
-    context: m.context_length,
-    promptPrice: Number(m.pricing?.prompt) * 1e6,
-    completionPrice: Number(m.pricing?.completion) * 1e6,
-  }));
+  return (Array.isArray(data) ? data : [])
+    .filter((m) => m?.id && m.available !== false)
+    .map((m) => ({
+      id: m.id,
+      name: m.name ?? m.id,
+      context: m.context_length,
+      promptPrice: Number(m.pricing?.prompt) * 1e6,
+      completionPrice: Number(m.pricing?.completion) * 1e6,
+    }));
 }
 
 // ------------------------------------------------------------------ Demo provider
