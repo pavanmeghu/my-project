@@ -1,0 +1,279 @@
+// Talking to AI models. One adapter covers every provider that speaks the OpenAI chat format
+// (OpenRouter, OpenAI, Google, xAI, DeepSeek, Ollama, ...). A demo provider needs no key at all.
+
+import { MEMBER_BY_ID, MEMBERS } from "./members.js";
+import { OPENROUTER_BASE_URL } from "./models.js";
+import { abortError, hashString, isAbort, sleep } from "./util.js";
+
+export class ProviderError extends Error {
+  constructor(message, { status, code, fatal = false, retryable = false, retryAfterMs } = {}) {
+    super(message);
+    this.name = "ProviderError";
+    this.status = status;
+    this.code = code;
+    this.fatal = fatal; // the whole run should stop (bad key, no credit)
+    this.retryable = retryable;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function classify(status, detail, model, retryAfterMs) {
+  if (status === 401) {
+    return new ProviderError("The API key was rejected (401). Check the key in Settings.", { status, code: "bad_key", fatal: true });
+  }
+  if (status === 402) {
+    return new ProviderError("This API key has no credit left (402). Top up the account or choose the Economy preset.", { status, code: "no_credit", fatal: true });
+  }
+  const modelProblem = /model/i.test(detail) && /(not found|does not exist|unknown|invalid|unavailable|no endpoints)/i.test(detail);
+  if (status === 404 || (status === 400 && modelProblem)) {
+    return new ProviderError(`Model not available: ${model}. ${detail}`, { status, code: "model_not_found" });
+  }
+  if (status === 400 && /reasoning/i.test(detail)) {
+    return new ProviderError(detail, { status, code: "unsupported_param" });
+  }
+  if (status === 429 || status === 408 || status === 409 || status === 425 || status >= 500) {
+    return new ProviderError(`${detail} (${status})`, { status, code: status === 429 ? "rate_limited" : "server", retryable: true, retryAfterMs });
+  }
+  return new ProviderError(`${detail} (${status})`, { status, code: "request_failed" });
+}
+
+const contentText = (content) => {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map((part) => (typeof part === "string" ? part : part?.text ?? "")).join("");
+  return "";
+};
+
+export function createProvider({
+  baseUrl = OPENROUTER_BASE_URL,
+  apiKey = "",
+  fetchImpl = globalThis.fetch,
+  retries = 3,
+  timeoutMs = 240_000,
+  reasoningEffort = "low",
+  appTitle = "Round Table Council",
+  backoffBaseMs = 1000,
+} = {}) {
+  const root = baseUrl.trim().replace(/\/+$/, "");
+  const host = new URL(root).host;
+  const isOpenRouter = /(^|\.)openrouter\.ai$/i.test(new URL(root).hostname);
+
+  async function once({ model, messages, maxTokens, signal, withReasoning }) {
+    const controller = new AbortController();
+    const forwardAbort = () => controller.abort();
+    signal?.addEventListener("abort", forwardAbort, { once: true });
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+
+    try {
+      const body = { model, messages, max_tokens: maxTokens };
+      if (withReasoning) body.reasoning = { effort: reasoningEffort };
+      if (isOpenRouter) body.usage = { include: true };
+
+      const response = await fetchImpl(`${root}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          ...(isOpenRouter ? { "X-Title": appTitle } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+
+      const raw = await response.text();
+      let data = null;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        // not JSON; handled below
+      }
+
+      const retryAfter = Number(response.headers?.get?.("retry-after"));
+      const retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 60) * 1000 : undefined;
+      const detailOf = (fallback) => data?.error?.message || data?.message || fallback;
+
+      if (!response.ok) throw classify(response.status, detailOf(raw.slice(0, 200) || response.statusText), model, retryAfterMs);
+      if (data?.error) throw classify(Number(data.error.code) || 502, detailOf("The provider returned an error"), model, retryAfterMs);
+
+      const choice = data?.choices?.[0];
+      const text = contentText(choice?.message?.content);
+      if (choice?.finish_reason === "length") {
+        throw new ProviderError("The model ran out of room before it finished answering.", { code: "truncated", retryable: true });
+      }
+      if (!text.trim()) throw new ProviderError("The model returned an empty reply.", { code: "empty", retryable: true });
+
+      const usage = data.usage ?? {};
+      return {
+        text,
+        model: data.model || model,
+        finishReason: choice.finish_reason,
+        usage: {
+          promptTokens: usage.prompt_tokens ?? 0,
+          completionTokens: usage.completion_tokens ?? 0,
+          cost: typeof usage.cost === "number" ? usage.cost : 0,
+        },
+      };
+    } catch (err) {
+      if (err instanceof ProviderError) throw err;
+      if (isAbort(err)) {
+        if (timedOut) throw new ProviderError(`The model did not answer within ${Math.round(timeoutMs / 1000)} seconds.`, { code: "timeout", retryable: true });
+        throw err;
+      }
+      throw new ProviderError(`Could not reach ${host}. Check your connection and the API address.`, { code: "network", retryable: true });
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", forwardAbort);
+    }
+  }
+
+  async function chat({ model, messages, maxTokens = 4000, signal }) {
+    let withReasoning = Boolean(isOpenRouter && reasoningEffort);
+    let tokens = maxTokens;
+    let grown = false;
+
+    for (let attempt = 0; ; attempt++) {
+      if (signal?.aborted) throw abortError();
+      try {
+        return await once({ model, messages, maxTokens: tokens, signal, withReasoning });
+      } catch (err) {
+        if (isAbort(err)) throw err;
+        if (err.code === "unsupported_param" && withReasoning) {
+          withReasoning = false; // this model rejects the thinking-effort hint; try again without it
+          attempt--;
+          continue;
+        }
+        if (err.code === "truncated" && !grown) {
+          tokens *= 2; // reasoning models can spend the budget thinking; allow more room once
+          grown = true;
+          attempt--;
+          continue;
+        }
+        if (!err.retryable || attempt >= retries) throw err;
+        await sleep(err.retryAfterMs ?? Math.min(30_000, backoffBaseMs * 2 ** attempt) + Math.random() * Math.min(500, backoffBaseMs), signal);
+      }
+    }
+  }
+
+  return { name: isOpenRouter ? "OpenRouter" : host, baseUrl: root, chat };
+}
+
+// The public model list (no key needed on OpenRouter). Used to warn about slugs that no longer exist.
+export async function fetchModelCatalog({ baseUrl = OPENROUTER_BASE_URL, fetchImpl = globalThis.fetch, signal } = {}) {
+  const response = await fetchImpl(`${baseUrl.replace(/\/+$/, "")}/models`, { signal });
+  if (!response.ok) throw new Error(`Model list request failed (${response.status})`);
+  const { data } = await response.json();
+  return data.map((m) => ({
+    id: m.id,
+    name: m.name,
+    context: m.context_length,
+    promptPrice: Number(m.pricing?.prompt) * 1e6,
+    completionPrice: Number(m.pricing?.completion) * 1e6,
+  }));
+}
+
+// ------------------------------------------------------------------ Demo provider
+
+// Simulated answers so you can see how the table works without an API key. The text is deliberately generic
+// and prefixed "(demo)": it is NOT real AI output and must never be mistaken for it.
+export function createMockProvider({ delayMs = [40, 220], seed = "demo" } = {}) {
+  return {
+    name: "Demo (simulated)",
+    baseUrl: "demo://local",
+    demo: true,
+    async chat({ model, messages, signal }) {
+      await sleep(delayMs[0] + Math.random() * (delayMs[1] - delayMs[0]), signal);
+      const system = messages.find((m) => m.role === "system")?.content ?? "";
+      const user = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+      return {
+        text: JSON.stringify(mockReply(system, user, seed)),
+        model,
+        finishReason: "stop",
+        usage: { promptTokens: 0, completionTokens: 0, cost: 0 },
+      };
+    },
+  };
+}
+
+function mockReply(system, user, seed) {
+  const seatIds = [...user.matchAll(/^\[(\w+)\] /gm)].map((m) => m[1]);
+
+  if (/You are the Scribe/.test(system)) {
+    const ids = [...new Set(seatIds)];
+    const some = (n, from = 0) => ids.slice(from, from + n);
+    return {
+      summary: "(demo) This is a simulated summary. With a real API key, the Scribe writes a neutral account of what the table discussed, where it converged and where it split.",
+      strengths: [{ point: "(demo) Simulated strength shared by several seats.", backed_by: some(3) }],
+      concerns: [{ point: "(demo) Simulated concern shared by several seats.", backed_by: some(3, 3) }],
+      risks: [{ risk: "(demo) Simulated risk.", mitigation: "(demo) Simulated mitigation.", owner: ids[0] }],
+      action_plan: [
+        { step: "(demo) Agree scope and owners.", owner: ids[0], when: "Week 1" },
+        { step: "(demo) Run a small pilot and measure.", owner: ids[1], when: "Weeks 2-6" },
+        { step: "(demo) Review results and decide whether to scale.", owner: ids[2], when: "Week 8" },
+      ],
+      open_questions: ["(demo) Simulated open question."],
+    };
+  }
+
+  const member = MEMBER_BY_ID[/^Seat ID: (\S+)/m.exec(system)?.[1]] ?? MEMBERS[0];
+  const project = /^Description: (.*)$/m.exec(user)?.[1] ?? "";
+  const roll = hashString(`${seed}|${member.id}|${project}`);
+  const pick = (items, n) => items[(roll + n * 7) % items.length];
+  const round = Number(/ROUND (\d) - /.exec(user)?.[1] ?? 1);
+
+  if (round === 1) {
+    const stance = roll % 100 < 38 ? "SUPPORT" : roll % 100 < 78 ? "CONDITIONAL" : "OPPOSE";
+    const verdict = { SUPPORT: "worth doing", CONDITIONAL: "worth doing only with safeguards", OPPOSE: "not ready yet" }[stance];
+    return {
+      stance,
+      headline: `(demo) From the ${member.role} seat: ${verdict}.`,
+      pros: [
+        `(demo) Could advance what I care about most: ${pick(member.values, 0).toLowerCase()}.`,
+        "(demo) Easy to explain to people in my field.",
+      ],
+      cons: [
+        `(demo) Touches a worry of mine: ${pick(member.worries, 1).toLowerCase()}.`,
+        `(demo) Needs a clear answer on: ${pick(member.checks, 2)}`,
+      ],
+      must_ask: [pick(member.checks, 3)],
+      red_lines: stance === "OPPOSE" ? [member.redLines[0]] : [],
+      confidence: 55 + (roll % 40),
+    };
+  }
+
+  if (round === 2) {
+    const others = seatIds.filter((id) => id !== member.id);
+    const before = /\[\w+\] [^\n]*\(you\) - (SUPPORT|CONDITIONAL|OPPOSE)/.exec(user)?.[1] ?? "CONDITIONAL";
+    const changed = roll % 6 === 0;
+    return {
+      agree_with: [
+        { member: others[roll % others.length], because: "(demo) Simulated agreement." },
+        { member: others[(roll + 5) % others.length], because: "(demo) Simulated agreement." },
+      ],
+      challenge: [{ member: others[(roll + 11) % others.length], point: "(demo) Simulated pushback on a specific point." }],
+      answers: [],
+      changed_my_mind: changed,
+      updated_stance: changed ? "CONDITIONAL" : before,
+      proposal: "(demo) Start with a small pilot, measure the results, then decide whether to scale.",
+    };
+  }
+
+  const stance = /stand at (SUPPORT|CONDITIONAL|OPPOSE)/.exec(user)?.[1] ?? "CONDITIONAL";
+  const r = (roll >>> 3) % 100;
+  const vote =
+    stance === "SUPPORT"
+      ? r < 60 ? "APPROVE" : "APPROVE_WITH_CONDITIONS"
+      : stance === "CONDITIONAL"
+        ? r < 75 ? "APPROVE_WITH_CONDITIONS" : r < 90 ? "APPROVE" : "REJECT"
+        : r < 85 ? "REJECT" : "APPROVE_WITH_CONDITIONS";
+  return {
+    vote,
+    reason: `(demo) Simulated reasoning from the ${member.role} seat.`,
+    conditions: vote === "APPROVE" || vote === "ABSTAIN" ? [] : [`Settle this first: ${pick(member.checks, 0)}`],
+    blockers: vote === "REJECT" && r % 4 === 0 ? [member.redLines[0]] : [],
+    note_for_the_record: "(demo) Simulated note for the minutes.",
+    confidence: 55 + (roll % 40),
+  };
+}

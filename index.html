@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="description" content="Twenty professionals, each with their own mindset and their own AI, debate your project at a round table and vote on it." />
+    <meta name="theme-color" content="#0a0f1f" />
+    <title>Round Table Council · 20 professionals, one decision</title>
+    <link rel="icon" href="app/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="app/style.css" />
+  </head>
+  <body>
+    <a class="skip" href="#agenda">Skip to the project form</a>
+
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+          <circle cx="24" cy="24" r="11" fill="#1c2650" stroke="#7aa2ff" stroke-width="2" />
+          <g fill="#b794ff">
+            <circle cx="24" cy="5" r="3.2" /><circle cx="37.4" cy="10.6" r="3.2" /><circle cx="43" cy="24" r="3.2" /><circle cx="37.4" cy="37.4" r="3.2" />
+            <circle cx="24" cy="43" r="3.2" /><circle cx="10.6" cy="37.4" r="3.2" /><circle cx="5" cy="24" r="3.2" /><circle cx="10.6" cy="10.6" r="3.2" />
+          </g>
+        </svg>
+        <div>
+          <h1>Round Table Council</h1>
+          <p class="tagline">20 professionals · each with their own AI · one decision</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="pill" id="mode-pill" hidden></button>
+        <button type="button" class="btn ghost" id="btn-history">History</button>
+        <button type="button" class="btn ghost" id="btn-settings">Settings</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="stage" aria-labelledby="stage-title">
+        <h2 id="stage-title" class="sr-only">The round table</h2>
+        <div class="table-wrap" id="table-wrap"></div>
+        <ul class="legend" aria-label="What the seat colours mean">
+          <li><i class="dot idle"></i>Waiting</li>
+          <li><i class="dot thinking"></i>Speaking</li>
+          <li><i class="dot spoke"></i>Has spoken</li>
+          <li><i class="dot voted"></i>Ballot cast</li>
+          <li><i class="dot approve"></i>Approve</li>
+          <li><i class="dot conditional"></i>With conditions</li>
+          <li><i class="dot reject"></i>Reject</li>
+        </ul>
+        <div class="roster" id="roster" aria-label="All 20 seats"></div>
+        <p class="stage-hint">Tap any seat to read that member's mindset, the AI they use, and everything they said.</p>
+      </section>
+
+      <section class="side">
+        <form id="agenda" class="card" autocomplete="off">
+          <h2>Put a project on the table</h2>
+          <label class="field">
+            <span>Project name <em>(optional)</em></span>
+            <input id="f-title" type="text" maxlength="120" placeholder="e.g. Village e-learning centre" />
+          </label>
+          <label class="field">
+            <span>What is the project or decision?</span>
+            <textarea id="f-description" rows="5" maxlength="4000" aria-required="true" placeholder="Describe it in your own words: what you want to do, for whom, and why."></textarea>
+          </label>
+          <label class="field">
+            <span>Constraints and context <em>(optional)</em></span>
+            <textarea id="f-context" rows="2" maxlength="1500" placeholder="Budget, timeline, location, team: anything the table should know."></textarea>
+          </label>
+          <div class="examples">
+            <span>Try an example:</span>
+            <span id="examples" class="chips"></span>
+          </div>
+          <div class="actions">
+            <button type="submit" class="btn primary" id="btn-run">Convene the council</button>
+            <button type="button" class="btn danger" id="btn-stop" hidden>Stop</button>
+            <button type="button" class="btn ghost" id="btn-copy-prompt" title="For ChatGPT, Claude, Gemini or any AI chat: one model plays all 20 seats">Copy as one prompt</button>
+          </div>
+          <p class="hint" id="run-hint" role="status"></p>
+        </form>
+
+        <div class="card results" id="results">
+          <div class="tabs" role="tablist" aria-label="Results">
+            <button type="button" role="tab" class="tab" id="tab-discussion" aria-controls="panel-discussion" aria-selected="true">Discussion</button>
+            <button type="button" role="tab" class="tab" id="tab-votes" aria-controls="panel-votes" aria-selected="false">Votes</button>
+            <button type="button" role="tab" class="tab" id="tab-resolution" aria-controls="panel-resolution" aria-selected="false">Resolution</button>
+          </div>
+          <div id="panel-discussion" class="panel" role="tabpanel" aria-labelledby="tab-discussion" tabindex="0"></div>
+          <div id="panel-votes" class="panel" role="tabpanel" aria-labelledby="tab-votes" tabindex="0" hidden></div>
+          <div id="panel-resolution" class="panel" role="tabpanel" aria-labelledby="tab-resolution" tabindex="0" hidden></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <section class="charter" aria-labelledby="charter-title">
+        <h2 id="charter-title">Rights of every seat</h2>
+        <ol>
+          <li><strong>One equal vote.</strong> No chairperson; nobody outranks anyone.</li>
+          <li><strong>A voice in every round.</strong> Everyone speaks before anyone decides.</li>
+          <li><strong>A secret ballot.</strong> All votes are cast at the same moment.</li>
+          <li><strong>Must-fix conditions.</strong> Any seat can attach conditions and name a blocking concern.</li>
+          <li><strong>Dissent on the record.</strong> The minority report is part of the result.</li>
+        </ol>
+      </section>
+      <p class="disclaimer">
+        The seats are AI simulations of professional mindsets, not real professionals. This is a thinking aid, not legal, medical or financial advice. The decision, and the responsibility for it, stay with you.
+      </p>
+      <p class="links"><a href="https://github.com/pavanmeghu/my-project" target="_blank" rel="noopener noreferrer">Source code and docs on GitHub</a></p>
+    </footer>
+
+    <dialog id="dlg-settings" class="dialog" aria-labelledby="settings-title">
+      <form id="settings-form" class="dialog-body" method="dialog">
+        <header class="dialog-head">
+          <h2 id="settings-title">Settings</h2>
+          <button type="button" class="icon-btn" data-close aria-label="Close settings">✕</button>
+        </header>
+        <p class="notice" id="settings-notice" hidden></p>
+
+        <fieldset>
+          <legend>AI connection</legend>
+          <label class="field">
+            <span>Connection</span>
+            <select id="s-provider">
+              <option value="openrouter">OpenRouter: one key for every AI (recommended)</option>
+              <option value="custom">Another OpenAI-compatible service</option>
+              <option value="demo">Demo: simulated answers, no key, not real AI</option>
+            </select>
+          </label>
+          <div id="s-custom-block" hidden>
+            <label class="field">
+              <span>API address</span>
+              <input id="s-baseurl" type="url" placeholder="https://api.openai.com/v1" spellcheck="false" />
+            </label>
+          </div>
+          <div id="s-key-block">
+            <label class="field">
+              <span>API key</span>
+              <input id="s-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-or-v1-…" />
+            </label>
+            <label class="check"><input id="s-remember" type="checkbox" /> Remember the key on this device</label>
+            <p class="note">
+              Your key stays in this browser. It is sent only to the AI service you chose, never to this website (there is no server). Set a spending limit on the key.
+              <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer">Get an OpenRouter key</a>.
+            </p>
+          </div>
+          <div class="row">
+            <button type="button" class="btn small" id="btn-test">Test connection</button>
+            <span id="test-result" class="note" role="status"></span>
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Which AI sits where</legend>
+          <label class="field">
+            <span>Plan</span>
+            <select id="s-preset"></select>
+          </label>
+          <p class="note" id="s-preset-hint"></p>
+          <label class="field" id="s-single-block" hidden>
+            <span>Model for everyone</span>
+            <input id="s-single" type="text" list="model-list" spellcheck="false" placeholder="e.g. anthropic/claude-sonnet-5.5" />
+          </label>
+          <details id="s-seats">
+            <summary>Choose the AI for each seat</summary>
+            <div id="seat-models" class="seat-models"></div>
+          </details>
+          <label class="field">
+            <span>Scribe: writes the minutes, does not vote</span>
+            <input id="s-scribe" type="text" list="model-list" spellcheck="false" />
+          </label>
+          <datalist id="model-list"></datalist>
+          <p class="note" id="catalog-note"></p>
+        </fieldset>
+
+        <fieldset>
+          <legend>How the table decides</legend>
+          <label class="field">
+            <span>Decision rule</span>
+            <select id="s-rule"></select>
+          </label>
+          <label class="check"><input id="s-veto" type="checkbox" /> Veto: any seat's blocking concern stops the project until it is resolved</label>
+          <div class="grid2">
+            <label class="field"><span>Setting / region</span><input id="s-region" type="text" maxlength="80" /></label>
+            <label class="field"><span>Language of the discussion</span><input id="s-language" type="text" maxlength="40" /></label>
+          </div>
+          <label class="field">
+            <span>Seats speaking at once <em>(more is faster but may hit rate limits)</em></span>
+            <input id="s-concurrency" type="number" min="1" max="20" step="1" />
+          </label>
+        </fieldset>
+
+        <footer class="dialog-foot">
+          <button type="button" class="btn ghost" id="btn-reset">Reset to defaults</button>
+          <button type="button" class="btn primary" id="btn-save">Save</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-history" class="dialog" aria-labelledby="history-title">
+      <div class="dialog-body">
+        <header class="dialog-head">
+          <h2 id="history-title">History</h2>
+          <button type="button" class="icon-btn" data-close aria-label="Close history">✕</button>
+        </header>
+        <p class="note">Saved only in this browser. Use the download buttons on the Resolution tab to keep a copy elsewhere.</p>
+        <div id="history-list"></div>
+      </div>
+    </dialog>
+
+    <dialog id="dlg-seat" class="dialog wide" aria-labelledby="seat-title">
+      <div class="dialog-body" id="seat-body"></div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="app/app.js"></script>
+  </body>
+</html>

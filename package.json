@@ -1,0 +1,18 @@
+{
+  "name": "round-table-council",
+  "version": "1.0.0",
+  "description": "20 professionals, each with their own mindset and their own AI, debate your project at a round table and vote on it.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "council": "node cli/council.mjs",
+    "demo": "node cli/council.mjs --demo \"Open a small community library in our village\"",
+    "check-models": "node cli/council.mjs --check-models",
+    "test": "node --test",
+    "docs": "node scripts/update-readme.mjs"
+  }
+}
