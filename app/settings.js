@@ -133,6 +133,7 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     el.language.value = draft.language;
     el.concurrency.value = draft.concurrency;
     el.testResult.textContent = "";
+    showGatewayNote();
     syncVisibility();
     renderSeatRows();
     renderScribe();
@@ -174,6 +175,13 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     }
   }
 
+  // The note under the address: specific when the address is a known program's (however the user got here: the
+  // quick-fill button, the direct link, or typing it), generic otherwise.
+  function showGatewayNote() {
+    const known = GATEWAYS.find((gateway) => gateway.baseUrl === safeNormalize(el.baseUrl.value));
+    el.gatewayNote.textContent = known ? known.note(globalThis.location?.origin ?? "") : defaultGatewayNote;
+  }
+
   function applyGateway(gateway) {
     const next = settingsForGateway(gateway, draft);
     draft.baseUrl = next.baseUrl;
@@ -183,7 +191,7 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
       el.single.value = next.singleModel;
     }
     el.concurrency.value = next.concurrency; // free and local programs prefer fewer requests at a time
-    el.gatewayNote.textContent = gateway.note(globalThis.location?.origin ?? "");
+    showGatewayNote();
     showNotice("");
     renderSeatRows();
     renderScribe();
@@ -303,7 +311,7 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     renderScribe();
   });
   el.baseUrl.addEventListener("change", () => {
-    el.gatewayNote.textContent = defaultGatewayNote;
+    showGatewayNote();
     loadCatalog();
   });
   el.key.addEventListener("change", loadCatalog);
