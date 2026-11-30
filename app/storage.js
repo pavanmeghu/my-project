@@ -39,7 +39,12 @@ function write(key, value) {
   }
 }
 
-export const loadSettings = () => ({ ...DEFAULT_SETTINGS, ...(read(SETTINGS) ?? {}) });
+export function loadSettings() {
+  const settings = { ...DEFAULT_SETTINGS, ...(read(SETTINGS) ?? {}) };
+  // "One model for everyone" with no model typed in is not a plan. An earlier version could save it by mistake.
+  if (settings.provider === "openrouter" && settings.preset === "single" && !String(settings.singleModel ?? "").trim()) settings.preset = "best";
+  return settings;
+}
 export const saveSettings = (settings) => write(SETTINGS, settings);
 
 export function loadKey() {

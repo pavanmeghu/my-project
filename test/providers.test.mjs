@@ -158,3 +158,53 @@ test("a model that never answers times out with a clear message", async () => {
   const provider = make(fakeFetch(hanging), { timeoutMs: 20, retries: 0 });
   await assert.rejects(provider.chat({ model: "a/b", messages }), (err) => err.code === "timeout" && /within 0 seconds|did not answer/.test(err.message));
 });
+
+// ---------------------------------------------------------------- credit and balance (402)
+
+test("402 with no amount: the account has no credit; the provider's own words are shown and the run stops", async () => {
+  const fetchImpl = fakeFetch(failure(402, "Insufficient credits. Add more using https://openrouter.ai/settings/credits"));
+  await assert.rejects(
+    make(fetchImpl).chat({ model: "a/b", messages }),
+    (err) =>
+      err.fatal === true &&
+      err.code === "no_credit" &&
+      /Insufficient credits/.test(err.message) &&
+      /no usable credit/.test(err.message) &&
+      err.helpUrl === "https://openrouter.ai/settings/credits",
+  );
+  assert.equal(fetchImpl.calls.length, 1, "a 402 is never retried unchanged");
+});
+
+test("402 'can only afford N': one retry with a smaller reply limit that fits the balance", async () => {
+  const message = "This request requires more credits, or fewer max_tokens. You requested up to 4000 tokens, but can only afford 1500. To increase, visit https://openrouter.ai/settings/credits";
+  const fetchImpl = fakeFetch(failure(402, message), reply("ok"));
+  const out = await make(fetchImpl).chat({ model: "a/b", messages, maxTokens: 4000 });
+  assert.equal(out.text, "ok");
+  assert.deepEqual(fetchImpl.calls.map((c) => c.body.max_tokens), [4000, 1425], "retried with 95% of what is affordable");
+});
+
+test("402 'can only afford N' with almost nothing affordable: stop, and say why, in the provider's words", async () => {
+  const fetchImpl = fakeFetch(failure(402, "This request requires more credits, or fewer max_tokens. You requested up to 4000 tokens, but can only afford 300."));
+  await assert.rejects(
+    make(fetchImpl).chat({ model: "a/b", messages, maxTokens: 4000 }),
+    (err) => err.fatal === true && err.code === "unaffordable" && err.affordable === 300 && /can only afford 300/.test(err.message) && /Economy/.test(err.message),
+  );
+  assert.equal(fetchImpl.calls.length, 1, "300 tokens would cut every answer off, so it is not worth retrying");
+});
+
+test("a balance-limited reply limit is a ceiling: a cut-off reply is not retried with more room than the balance allows", async () => {
+  const fetchImpl = fakeFetch(failure(402, "You requested up to 4000 tokens, but can only afford 1000."), reply('{"half":', "length"));
+  await assert.rejects(make(fetchImpl).chat({ model: "a/b", messages, maxTokens: 4000 }), (err) => err.code === "truncated" && err.retryable === false);
+  assert.deepEqual(fetchImpl.calls.map((c) => c.body.max_tokens), [4000, 950], "no third attempt at the same limit");
+});
+
+test("only OpenRouter gets OpenRouter links in its errors", async () => {
+  const other = make(fakeFetch(failure(402, "Payment required")), { baseUrl: "https://api.example.com/v1" });
+  await assert.rejects(other.chat({ model: "gpt-x", messages }), (err) => err.code === "no_credit" && err.helpUrl === undefined);
+  const keyed = make(fakeFetch(failure(401, "nope")));
+  await assert.rejects(keyed.chat({ model: "a/b", messages }), (err) => err.code === "bad_key" && err.helpUrl === "https://openrouter.ai/settings/keys");
+});
+
+test("a very long provider message is shortened rather than flooding the screen", async () => {
+  await assert.rejects(make(fakeFetch(failure(402, `Insufficient credits. ${"x".repeat(2000)}`))).chat({ model: "a/b", messages }), (err) => err.message.length < 600);
+});

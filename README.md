@@ -115,6 +115,19 @@ OpenRouter model names, checked against OpenRouter's live model list on 2026-11-
 - Everything a model writes is displayed as plain text, never as HTML, and the page has a strict Content-Security-Policy.
 - History is saved only in your browser. Use **Download .md / .json** to keep a copy elsewhere.
 
+## If something goes wrong
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| **402 "no usable credit"** | Your OpenRouter account has no credit. An account that has never had credit added cannot use paid models, and the plans here use paid ones. | Add credit at [openrouter.ai/settings/credits](https://openrouter.ai/settings/credits). A few dollars is plenty: the Economy plan costs cents per council. |
+| **402 "can only afford N"** | OpenRouter sets aside credit for the longest reply allowed, so a small balance, or a spending limit on the key itself, can fail even when there is money left. | The app already retries once with a shorter reply limit. If it still stops, raise the key's limit at [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys), add credit, or choose Economy. |
+| **401 "key was rejected"** | The key is wrong, revoked or mistyped. | Paste it again in Settings, or create a new key. |
+| **A card says "fallback"** | A seat's model was renamed or retired, so that seat used the fallback model. | Nothing is broken, and the minutes say which seat. Update `src/models.js` or pick another model in Settings. |
+| **"Type a model name under Model for everyone"** | The plan is "One model for everyone" but no model is typed in. | Type a model name, or choose another plan. |
+| The page behaves oddly | Old settings saved in your browser. | Settings, then **Reset to defaults**. |
+
+**Test connection** (in Settings) makes one tiny call with your key and the plan you chose, and shows the provider's answer in plain words. Use it before a full run.
+
 ## Honest limits
 
 - The seats are **AI simulations of professional mindsets**, not real professionals. They can be wrong, and they can share blind spots, especially if you give them a one-sided description. This is a thinking aid, not legal, medical or financial advice.

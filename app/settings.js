@@ -140,9 +140,10 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     }
   }
 
-  function showNotice(message) {
+  function showNotice(message, helpUrl) {
     el.notice.hidden = !message;
-    el.notice.textContent = message ?? "";
+    el.notice.replaceChildren(message ?? "");
+    if (message && helpUrl) el.notice.append(" ", h("a", { href: helpUrl, target: "_blank", rel: "noopener noreferrer" }, "Open the provider's page."));
   }
 
   function collect() {
@@ -164,16 +165,21 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
   }
 
   function validate(settings) {
-    if (settings.provider !== "custom") return null;
-    let url;
-    try {
-      url = new URL(settings.baseUrl);
-    } catch {
-      return "Enter the API address of the service, for example https://api.openai.com/v1";
+    if (settings.provider === "demo") return null;
+    if (settings.provider === "custom") {
+      let url;
+      try {
+        url = new URL(settings.baseUrl);
+      } catch {
+        return "Enter the API address of the service, for example https://api.openai.com/v1";
+      }
+      const local = ["localhost", "127.0.0.1"].includes(url.hostname);
+      if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return "The API address must start with https:// (http:// is only allowed for localhost).";
     }
-    const local = ["localhost", "127.0.0.1"].includes(url.hostname);
-    if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) return "The API address must start with https:// (http:// is only allowed for localhost).";
-    if (!settings.singleModel) return "Enter the model name to use for every seat.";
+    // "One model for everyone" needs a model. Without this check an empty name was sent to the provider.
+    if (settings.preset === "single" && !settings.singleModel) {
+      return settings.provider === "custom" ? "Enter the model name to use for every seat." : "Type a model name under “Model for everyone”, or choose another plan.";
+    }
     return null;
   }
 
@@ -214,9 +220,20 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
   }
 
   el.provider.addEventListener("change", () => {
+    const leavingCustom = draft.provider === "custom" && el.provider.value !== "custom";
     draft.provider = el.provider.value;
+    if (leavingCustom) {
+      // Another service forces "one model for everyone", and the model name it held belongs to that service.
+      // Do not leave the plan stuck on it, with an empty or foreign model name, once back on OpenRouter.
+      draft.preset = "best";
+      draft.singleModel = "";
+      draft.modelOverrides = {};
+      draft.scribeModel = "";
+      el.single.value = "";
+    }
     syncVisibility();
-    markUnknown();
+    renderSeatRows();
+    renderScribe();
   });
   el.preset.addEventListener("change", () => {
     draft.preset = el.preset.value;
@@ -225,6 +242,7 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
     syncVisibility();
     renderSeatRows();
     renderScribe();
+    if (draft.preset === "single" && !el.single.value.trim()) el.single.focus();
   });
   el.single.addEventListener("input", () => {
     draft.singleModel = el.single.value.trim();
@@ -250,9 +268,9 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
   for (const button of dialog.querySelectorAll("[data-close]")) button.addEventListener("click", () => dialog.close());
 
   return {
-    open(notice) {
+    open(notice, helpUrl) {
       draft = structuredClone(getSettings());
-      showNotice(notice);
+      showNotice(notice, helpUrl);
       fillForm();
       dialog.showModal();
       loadCatalog();

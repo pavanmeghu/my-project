@@ -3,10 +3,17 @@
 
 import { MEMBER_BY_ID, MEMBERS } from "./members.js";
 import { OPENROUTER_BASE_URL } from "./models.js";
-import { abortError, hashString, isAbort, sleep } from "./util.js";
+import { abortError, clip, hashString, isAbort, sleep } from "./util.js";
+
+// Where to send people when a key is rejected or out of credit (OpenRouter only).
+const OPENROUTER_KEYS_URL = "https://openrouter.ai/settings/keys";
+const OPENROUTER_CREDITS_URL = "https://openrouter.ai/settings/credits";
+
+// A reply shorter than this would cut a seat's JSON answer off, so it is not worth asking for.
+const MIN_REPLY_TOKENS = 800;
 
 export class ProviderError extends Error {
-  constructor(message, { status, code, fatal = false, retryable = false, retryAfterMs } = {}) {
+  constructor(message, { status, code, fatal = false, retryable = false, retryAfterMs, affordable, helpUrl } = {}) {
     super(message);
     this.name = "ProviderError";
     this.status = status;
@@ -14,15 +21,38 @@ export class ProviderError extends Error {
     this.fatal = fatal; // the whole run should stop (bad key, no credit)
     this.retryable = retryable;
     this.retryAfterMs = retryAfterMs;
+    this.affordable = affordable; // reply tokens the balance covers, when the provider says so (402)
+    this.helpUrl = helpUrl; // a page where the problem can be fixed, when we know one
   }
 }
 
-function classify(status, detail, model, retryAfterMs) {
+function classify(status, detail, model, retryAfterMs, openRouter = false) {
+  const said = detail ? ` The provider says: "${clip(detail, 240)}"` : "";
   if (status === 401) {
-    return new ProviderError("The API key was rejected (401). Check the key in Settings.", { status, code: "bad_key", fatal: true });
+    return new ProviderError("The API key was rejected (401). Check the key in Settings.", {
+      status,
+      code: "bad_key",
+      fatal: true,
+      helpUrl: openRouter ? OPENROUTER_KEYS_URL : undefined,
+    });
   }
   if (status === 402) {
-    return new ProviderError("This API key has no credit left (402). Top up the account or choose the Economy preset.", { status, code: "no_credit", fatal: true });
+    const helpUrl = openRouter ? OPENROUTER_CREDITS_URL : undefined;
+    // OpenRouter sets aside credit for the longest reply allowed, so a small balance or a per-key limit
+    // can fail with money left. The provider says how many tokens it can afford; an empty balance has no figure.
+    const affordable = /can only afford (\d+)/i.exec(detail)?.[1];
+    if (affordable) {
+      return new ProviderError(
+        `The balance or spending limit on this key is too low for ${model} (402).${said} Add credit, raise the key's limit, or choose the Economy plan.`,
+        { status, code: "unaffordable", affordable: Number(affordable), fatal: true, helpUrl },
+      );
+    }
+    return new ProviderError(`This API key's account has no usable credit (402).${said} Add credit and try again. The Economy plan costs only cents.`, {
+      status,
+      code: "no_credit",
+      fatal: true,
+      helpUrl,
+    });
   }
   const modelProblem = /model/i.test(detail) && /(not found|does not exist|unknown|invalid|unavailable|no endpoints)/i.test(detail);
   if (status === 404 || (status === 400 && modelProblem)) {
@@ -95,8 +125,8 @@ export function createProvider({
       const retryAfterMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 60) * 1000 : undefined;
       const detailOf = (fallback) => data?.error?.message || data?.message || fallback;
 
-      if (!response.ok) throw classify(response.status, detailOf(raw.slice(0, 200) || response.statusText), model, retryAfterMs);
-      if (data?.error) throw classify(Number(data.error.code) || 502, detailOf("The provider returned an error"), model, retryAfterMs);
+      if (!response.ok) throw classify(response.status, detailOf(raw.slice(0, 200) || response.statusText), model, retryAfterMs, isOpenRouter);
+      if (data?.error) throw classify(Number(data.error.code) || 502, detailOf("The provider returned an error"), model, retryAfterMs, isOpenRouter);
 
       const choice = data?.choices?.[0];
       const text = contentText(choice?.message?.content);
@@ -132,7 +162,9 @@ export function createProvider({
   async function chat({ model, messages, maxTokens = 4000, signal }) {
     let withReasoning = Boolean(isOpenRouter && reasoningEffort);
     let tokens = maxTokens;
+    let ceiling = Infinity; // set when the balance only covers a shorter reply
     let grown = false;
+    let shrinks = 0;
 
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw abortError();
@@ -145,11 +177,27 @@ export function createProvider({
           attempt--;
           continue;
         }
-        if (err.code === "truncated" && !grown) {
-          tokens *= 2; // reasoning models can spend the budget thinking; allow more room once
-          grown = true;
-          attempt--;
-          continue;
+        if (err.code === "unaffordable" && shrinks < 2) {
+          // The provider reserves credit for the longest reply allowed. Real replies are much shorter,
+          // so ask for what the balance covers (with a margin) instead of giving up.
+          const room = Math.floor(err.affordable * 0.95);
+          if (room >= MIN_REPLY_TOKENS && room < tokens) {
+            tokens = room;
+            ceiling = room;
+            shrinks++;
+            attempt--;
+            continue;
+          }
+        }
+        if (err.code === "truncated") {
+          const bigger = Math.min(tokens * 2, ceiling);
+          if (!grown && bigger > tokens) {
+            tokens = bigger; // reasoning models can spend the budget thinking; allow more room once
+            grown = true;
+            attempt--;
+            continue;
+          }
+          err.retryable = false; // the same limit would cut the reply off again
         }
         if (!err.retryable || attempt >= retries) throw err;
         await sleep(err.retryAfterMs ?? Math.min(30_000, backoffBaseMs * 2 ** attempt) + Math.random() * Math.min(500, backoffBaseMs), signal);

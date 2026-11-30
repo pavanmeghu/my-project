@@ -7,6 +7,7 @@ import { masterPrompt } from "../src/prompts.js";
 import { createMockProvider, createProvider } from "../src/providers.js";
 import { buildJson, buildMarkdown, countsLine, fileSlug, roleOf, titleOf } from "../src/report.js";
 import { OUTCOME_LABELS } from "../src/tally.js";
+import { clip } from "../src/util.js";
 import { ballotCard, ballotLine, discussionCard, errorCard, openingCard, renderResolution, renderVotes, roundHeading } from "./cards.js";
 import { $, $$, copyText, download, h, toast } from "./dom.js";
 import { initSettings } from "./settings.js";
@@ -175,6 +176,10 @@ function prepareProvider() {
   if (s.provider === "openrouter") {
     if (!state.key) {
       settingsDialog.open("Add your OpenRouter API key to convene the council, or switch the connection to Demo mode to see how it works.");
+      return null;
+    }
+    if (s.preset === "single" && !s.singleModel) {
+      settingsDialog.open("The plan is “One model for everyone” but no model name is filled in. Type one, or choose another plan.");
       return null;
     }
     return { provider: createProvider({ baseUrl: OPENROUTER_BASE_URL, apiKey: state.key }), options: runOptions(false) };
@@ -366,13 +371,16 @@ function finishRun(result) {
   if (result.tally || Object.keys(result.openings).length) addHistory(result);
 }
 
+const FAILURE_TITLE = { bad_key: "Key rejected", no_credit: "Out of credit", unaffordable: "Out of credit" };
+
 function failRun(err) {
   state.status = "error";
   state.controller = null;
   setRunning(false);
-  table.setCenter({ kicker: "Could not continue", title: err.fatal ? "Check your connection" : "Something went wrong", sub: err.message, tone: "bad" });
+  const title = FAILURE_TITLE[err.code] ?? (err.fatal ? "Check your connection" : "Something went wrong");
+  table.setCenter({ kicker: "Could not continue", title, sub: clip(err.message, 100), tone: "bad" });
   setHint(err.message, "bad");
-  if (err.fatal) settingsDialog.open(err.message);
+  if (err.fatal) settingsDialog.open(err.message, err.helpUrl);
 }
 
 // ------------------------------------------------------------------ showing a saved session
