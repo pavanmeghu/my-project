@@ -248,13 +248,79 @@ test("requests to a program on this computer or network are marked for the brows
   }
 });
 
-test("a local program that is not running fails fast, in plain words", async () => {
+// The browser-only diagnosis needs a page address; tests act as a page by giving the global one.
+async function asPage(origin, fn) {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "location");
+  globalThis.location = { origin };
+  try {
+    return await fn();
+  } finally {
+    if (had) Object.defineProperty(globalThis, "location", had);
+    else delete globalThis.location;
+  }
+}
+const local = (fetchImpl) => createProvider({ baseUrl: "http://127.0.0.1:31415", apiKey: "k", fetchImpl, retries: 6, backoffBaseMs: 1 });
+
+test("a local program that is not running fails fast, in plain words (command line)", async () => {
   const fetchImpl = fakeFetch(throwing(new TypeError("fetch failed")));
   await assert.rejects(
-    createProvider({ baseUrl: "http://127.0.0.1:31415", apiKey: "k", fetchImpl, retries: 6, backoffBaseMs: 1 }).chat({ model: "auto", messages }),
-    (err) => err.code === "network" && /Is it running on this computer/.test(err.message) && /127\.0\.0\.1:31415/.test(err.message) && /Allow/.test(err.message),
+    local(fetchImpl).chat({ model: "auto", messages }),
+    (err) => err.code === "network" && /Is it running on this computer/.test(err.message) && /127\.0\.0\.1:31415/.test(err.message) && !/Allow|website/.test(err.message),
   );
   assert.equal(fetchImpl.calls.length, 2, "one retry, not seven");
+});
+
+test("on a website, nothing answering is reported as 'not running', with the permission hint", async () => {
+  await asPage("https://pavanmeghu.github.io", async () => {
+    const fetchImpl = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await assert.rejects(local(fetchImpl).chat({ model: "auto", messages }), (err) => /Is it running on this computer/.test(err.message) && /choose Allow/.test(err.message) && !/did not accept this page/.test(err.message));
+  });
+});
+
+test("on a website, a program that answers but refuses the page is told apart, and the exact address to allow is shown", async () => {
+  await asPage("https://pavanmeghu.github.io", async () => {
+    const calls = [];
+    const fetchImpl = async (url, init) => {
+      calls.push({ url, mode: init.mode, space: init.targetAddressSpace });
+      if (init.mode === "no-cors") return new Response(null, { status: 200 }); // something is there; the page may not read it
+      throw new TypeError("Failed to fetch"); // the normal request is refused by CORS
+    };
+    await assert.rejects(
+      local(fetchImpl).chat({ model: "auto", messages }),
+      (err) =>
+        /127\.0\.0\.1:31415 is running, but it did not accept this page/.test(err.message) &&
+        /add https:\/\/pavanmeghu\.github\.io to its list of allowed websites/.test(err.message) &&
+        /DASHBOARD_ORIGINS to https:\/\/pavanmeghu\.github\.io/.test(err.message) &&
+        !/Is it running/.test(err.message),
+    );
+    assert.equal(calls.filter((c) => c.mode === "no-cors").length, 1, "the probe runs once, at the final failure, not on every attempt");
+    assert.equal(calls.find((c) => c.mode === "no-cors").space, "loopback");
+    assert.match(calls.find((c) => c.mode === "no-cors").url, /\/v1\/models$/);
+  });
+});
+
+test("a page opened from a file is told why it cannot work with such a program", async () => {
+  await asPage("null", async () => {
+    const fetchImpl = async (_url, init) => {
+      if (init.mode === "no-cors") return new Response(null, { status: 200 });
+      throw new TypeError("Failed to fetch");
+    };
+    await assert.rejects(local(fetchImpl).chat({ model: "auto", messages }), (err) => /does not accept a page opened from a file/.test(err.message));
+  });
+});
+
+test("the probe cannot hang the failure message", async () => {
+  await asPage("https://pavanmeghu.github.io", async () => {
+    const started = Date.now();
+    const fetchImpl = (_url, init) =>
+      init.mode === "no-cors"
+        ? new Promise((_resolve, reject) => init.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))))
+        : Promise.reject(new TypeError("Failed to fetch"));
+    await assert.rejects(local(fetchImpl).chat({ model: "auto", messages }), (err) => /Is it running on this computer/.test(err.message));
+    assert.ok(Date.now() - started < 8000, `took ${Date.now() - started}ms`);
+  });
 });
 
 test("a model that caps its reply length: retry once with the limit it quotes", async () => {

@@ -111,18 +111,33 @@ OpenRouter model names, checked against OpenRouter's live model list on 2026-11-
 
 No paid AI credit? A program on your own computer can supply the AI. [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) combines the free tiers of many providers behind one OpenAI-style address (by default `http://127.0.0.1:31415`) and chooses a model for you when you ask for the model `auto`. Ollama and LM Studio run models on your own machine.
 
-**Two things to know first.** (1) `127.0.0.1` means "this computer", so the council must run in a browser *on that computer*; it cannot be run from anywhere else. (2) Your browser, and the program itself, decide whether a web page may talk to it. FreeLLMAPI refuses every website except pages served from port 5173 on your computer, and any addresses you list in its `DASHBOARD_ORIGINS` setting. Pick one way:
+`127.0.0.1` means "this computer", so the council has to be opened in a browser *on that computer*. A program like this also decides which websites may talk to it, and FreeLLMAPI only accepts the ones on its list. So there is one small step before a website can use it.
 
-**Way 1: run the app on your computer (no change to the gateway).**
+### The direct way: open the website
+
+A one-time setting on the gateway, then a link.
+
+1. **Tell FreeLLMAPI to accept this website.** Set its `DASHBOARD_ORIGINS` setting to `https://pavanmeghu.github.io`, then quit and restart FreeLLMAPI.
+   - **Windows:** press the Windows key, type `environment variables` and open *Edit environment variables for your account*. Under *User variables* press **New**, name `DASHBOARD_ORIGINS`, value `https://pavanmeghu.github.io`, then OK. Then quit FreeLLMAPI from its tray icon and start it again from the Start menu. (In a Command Prompt, `setx DASHBOARD_ORIGINS https://pavanmeghu.github.io` does the same.) If it still refuses afterwards, sign out of Windows and back in.
+2. **Open <https://pavanmeghu.github.io/my-project/?connect=freellmapi>.** Settings opens already pointed at your gateway, with the model `auto` and a gentle pace.
+3. Paste your gateway key (FreeLLMAPI's *Keys* page) and press **Test connection**. Chrome or Edge asks whether the site may reach other apps on your device: choose **Allow** (it asks once).
+4. **Save**, describe your project, and press **Convene the council**. From then on, just open the website.
+
+If Test connection says *"127.0.0.1:31415 is running, but it did not accept this page"*, the gateway is on but has not picked up step 1. The message shows the exact address to add. If it says *"Could not reach … Is it running on this computer?"*, the gateway is switched off, or the browser's permission was refused (click the padlock next to the web address and allow access to other apps and devices).
+
+I tested these steps against a stand-in for the gateway built from its source code, on the deployed website, with the browser permission granted and refused. I have not tested them against FreeLLMAPI itself, or the Windows setting.
+
+### Without changing the gateway: run the app on your computer
+
+FreeLLMAPI already accepts pages served from port 5173 on your computer, so no setting is needed.
 1. Install [Node.js](https://nodejs.org) 20 or newer.
-2. Get the code: `git clone https://github.com/pavanmeghu/my-project`, or download it as a ZIP from GitHub and unzip it.
-3. In that folder run `npm start`, then open <http://127.0.0.1:5173> in Chrome or Edge. Use exactly this address and port: it is one the gateway already accepts.
-4. Settings → Connection → *Another OpenAI-compatible service* → press **FreeLLMAPI** (it fills in the address, the model `auto` and a gentle pace) → paste your gateway key (FreeLLMAPI's *Keys* page) → **Test connection** → **Save**.
-5. Describe the project and press **Convene the council**.
+2. Download the project from GitHub (*Code → Download ZIP*) and unzip it.
+3. In that folder run `npm start`, then open <http://127.0.0.1:5173/?connect=freellmapi> in Chrome or Edge. Use exactly this address and port.
+4. Paste the gateway key, **Test connection**, **Save**, and convene.
 
-**Way 2: use the website.** Tell the gateway to accept it, restart the gateway, then follow step 4 above on the website. FreeLLMAPI reads the address from its `DASHBOARD_ORIGINS` setting: set it to `https://pavanmeghu.github.io` (Windows: `setx DASHBOARD_ORIGINS https://pavanmeghu.github.io`, then quit and reopen FreeLLMAPI; if it still refuses, sign out of Windows and back in). Chrome and Edge will then ask whether the site may reach other apps on your device: choose **Allow**. I tested this path against a stand-in for the gateway, not against FreeLLMAPI itself, and not the Windows setting.
+### The command line
 
-**Way 3: the command line**, which has no browser rules to satisfy:
+No browser rules to satisfy:
 
 ```bash
 # Windows (Command Prompt)
@@ -135,16 +150,18 @@ COUNCIL_BASE_URL=http://127.0.0.1:31415/v1 COUNCIL_API_KEY=your-gateway-key \
   node cli/council.mjs --model auto --concurrency 3 "Your project description"
 ```
 
-**What to expect**
+### What to expect
 - Free models are slower and less consistent than paid ones. The app is patient with them: it waits when the gateway says every model is busy, asks again when a reply is not valid JSON, and writes shorter replies for models that cap them.
 - With `auto` the gateway picks the model for each request, so different seats are often answered by different free models. Each statement shows the model that really answered. You can also choose a model per seat in Settings (the list is read from the gateway).
 - A full council makes about 60 calls. If the gateway keeps saying "busy", lower *Seats speaking at once* in Settings.
-- Free providers may keep or train on what you send. Do not put anything confidential in a project description, and note that FreeLLMAPI itself describes the service as for personal experimentation.
+- Free providers may keep or train on what you send. Do not put anything confidential in a project description. FreeLLMAPI itself describes the service as for personal experimentation.
 - Your gateway key only opens the gateway on your own computer. The app keeps it in your browser only if "Remember the key on this device" is ticked.
+- The link only ever fills in settings for the known programs on this computer (`freellmapi`, `ollama`, `lmstudio`). It cannot point the app anywhere else, and it never contains a key.
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
-| "Could not reach 127.0.0.1:31415. Is it running on this computer?" | The gateway is switched off, or the browser or the gateway refused the page. | Start the gateway. On the website, choose **Allow** if Chrome asks, and make sure the gateway accepts the site (Way 1 or 2). |
+| "…is running, but it did not accept this page" | The gateway is on but its list of allowed websites does not include this one. | Add the address the message shows (step 1 above) and restart the gateway. |
+| "Could not reach 127.0.0.1:31415. Is it running on this computer?" | The gateway is switched off, or the browser refused to let this site reach it. | Start the gateway. Choose **Allow** when the browser asks, or switch it on in the site settings. |
 | "The API key was rejected (401)" | The key is not the gateway's *unified* key. | Copy the key from the gateway's *Keys* page (it starts with `freellmapi-`), not a provider's key. |
 | A card says "fallback: … was unavailable" | You chose a model for that seat that the gateway cannot serve right now. | Nothing is broken: that seat used the model for everyone. Pick another model or leave it on `auto`. |
 

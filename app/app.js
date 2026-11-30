@@ -8,6 +8,7 @@ import { createMockProvider, createProvider } from "../src/providers.js";
 import { buildJson, buildMarkdown, countsLine, fileSlug, roleOf, titleOf } from "../src/report.js";
 import { OUTCOME_LABELS } from "../src/tally.js";
 import { clip } from "../src/util.js";
+import { gatewayById, settingsForGateway } from "./gateways.js";
 import { ballotCard, ballotLine, discussionCard, errorCard, openingCard, renderResolution, renderVotes, roundHeading } from "./cards.js";
 import { $, $$, copyText, download, h, toast } from "./dom.js";
 import { initSettings } from "./settings.js";
@@ -517,6 +518,26 @@ function openSeat(id) {
   $("#dlg-seat").showModal();
 }
 
+// ------------------------------------------------------------------ the direct link
+
+// https://…/my-project/?connect=freellmapi opens the app already pointed at that program on this computer,
+// so all that is left is pasting its key. Only the known programs (all on this computer) can be named.
+function applyConnectLink() {
+  const params = new URLSearchParams(globalThis.location.search);
+  const gateway = gatewayById(params.get("connect"));
+  if (!gateway) return;
+
+  params.delete("connect");
+  const rest = params.toString();
+  history.replaceState(null, "", globalThis.location.pathname + (rest ? `?${rest}` : "") + globalThis.location.hash);
+
+  state.settings = settingsForGateway(gateway, state.settings);
+  saveSettings(state.settings);
+  updateHint();
+  updatePill();
+  settingsDialog.open(`Ready to connect to ${gateway.label} on this computer. Paste its key, press Test connection, then Save.`);
+}
+
 // ------------------------------------------------------------------ wiring
 
 function persistDraft() {
@@ -601,6 +622,7 @@ function init() {
   showIdleCenter();
   updateHint();
   updatePill();
+  applyConnectLink();
 }
 
 init();

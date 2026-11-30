@@ -117,6 +117,33 @@ export function createProvider({
   // A program on this computer that is not running will not start by itself: fail fast instead of waiting.
   const networkRetries = space ? 1 : retries;
 
+  // For a program on this computer: is nothing there, or is something there that will not talk to this page?
+  // A "no-cors" request succeeds (without letting the page read anything) whenever something answers, which tells the two apart.
+  async function explainLocalFailure() {
+    const origin = globalThis.location?.origin; // undefined outside a browser, where only "is it running?" can be wrong
+    if (!origin) return `Could not reach ${host}. Is it running on this computer?`;
+
+    let answered = false;
+    const probe = new AbortController();
+    const stop = setTimeout(() => probe.abort(), 4000);
+    try {
+      await fetchImpl(`${root}/models`, { mode: "no-cors", signal: probe.signal, targetAddressSpace: space });
+      answered = true;
+    } catch {
+      // nothing answered, or the browser refused even this
+    } finally {
+      clearTimeout(stop);
+    }
+
+    if (!answered) {
+      return `Could not reach ${host}. Is it running on this computer? If you are using the website, choose Allow when your browser asks about reaching other apps on your device (it can also be switched on in the site settings), then try again.`;
+    }
+    if (origin === "null") {
+      return `${host} is running, but it does not accept a page opened from a file. Open the app from a web address instead (see "Use a free local gateway" in the README).`;
+    }
+    return `${host} is running, but it did not accept this page. A program on your computer decides which websites may talk to it: add ${origin} to its list of allowed websites (FreeLLMAPI: set DASHBOARD_ORIGINS to ${origin} and restart it). See "Use a free local gateway" in the README.`;
+  }
+
   async function once({ model, messages, maxTokens, signal, withReasoning }) {
     const controller = new AbortController();
     const forwardAbort = () => controller.abort();
@@ -183,12 +210,10 @@ export function createProvider({
         if (timedOut) throw new ProviderError(`The model did not answer within ${Math.round(timeoutMs / 1000)} seconds.`, { code: "timeout", retryable: true });
         throw err;
       }
-      throw new ProviderError(
-        space
-          ? `Could not reach ${host}. Is it running on this computer? On the website, your browser may also be blocking the request: choose Allow if it asks about reaching other apps on your device, and check that the program accepts requests from this site (see "Use a free local gateway" in the README).`
-          : `Could not reach ${host}. Check your connection and the API address.`,
-        { code: "network", retryable: true },
-      );
+      throw new ProviderError(space ? `Could not reach ${host}. Is it running on this computer?` : `Could not reach ${host}. Check your connection and the API address.`, {
+        code: "network",
+        retryable: true,
+      });
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", forwardAbort);
@@ -248,7 +273,10 @@ export function createProvider({
           }
           err.retryable = false; // the same limit would cut the reply off again
         }
-        if (!err.retryable || attempt >= (err.code === "network" ? networkRetries : retries)) throw err;
+        if (!err.retryable || attempt >= (err.code === "network" ? networkRetries : retries)) {
+          if (err.code === "network" && space) err.message = await explainLocalFailure();
+          throw err;
+        }
         await sleep(err.retryAfterMs ?? Math.min(30_000, backoffBaseMs * 2 ** attempt) + Math.random() * Math.min(500, backoffBaseMs), signal);
       }
     }

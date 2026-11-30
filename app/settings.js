@@ -5,35 +5,8 @@ import { FALLBACK_MODEL, OPENROUTER_BASE_URL, PRESETS, SCRIBE_MODELS, resolveScr
 import { createProvider, fetchModelCatalog, normalizeBaseUrl } from "../src/providers.js";
 import { RULES } from "../src/tally.js";
 import { $, h } from "./dom.js";
+import { GATEWAYS, settingsForGateway } from "./gateways.js";
 import { DEFAULT_SETTINGS } from "./storage.js";
-
-// One-click starting points for programs that run on this computer and speak the OpenAI chat format.
-const GATEWAYS = [
-  {
-    id: "freellmapi",
-    label: "FreeLLMAPI",
-    baseUrl: "http://127.0.0.1:31415/v1",
-    model: "auto",
-    concurrency: 3,
-    note: "FreeLLMAPI: the model “auto” lets the gateway pick the best free model for each request. Use the gateway key from its Keys page. The gateway only accepts web pages it knows: open this app at http://127.0.0.1:5173 (see the README), or the gateway will refuse it.",
-  },
-  {
-    id: "ollama",
-    label: "Ollama",
-    baseUrl: "http://127.0.0.1:11434/v1",
-    model: "",
-    concurrency: 2,
-    note: "Ollama: type the name of a model you have downloaded. No key is needed. Local programs usually have to be told to accept requests from websites (see the README).",
-  },
-  {
-    id: "lmstudio",
-    label: "LM Studio",
-    baseUrl: "http://127.0.0.1:1234/v1",
-    model: "",
-    concurrency: 2,
-    note: "LM Studio: start its local server, load a model and type that model's name. Local programs usually have to be told to accept requests from websites (see the README).",
-  },
-];
 
 const safeNormalize = (value) => {
   try {
@@ -202,14 +175,15 @@ export function initSettings({ getSettings, getKey, onSave, onCatalog }) {
   }
 
   function applyGateway(gateway) {
-    el.baseUrl.value = gateway.baseUrl;
-    draft.baseUrl = gateway.baseUrl;
-    if (gateway.model || !el.single.value.trim()) {
-      el.single.value = gateway.model;
-      draft.singleModel = gateway.model;
+    const next = settingsForGateway(gateway, draft);
+    draft.baseUrl = next.baseUrl;
+    el.baseUrl.value = next.baseUrl;
+    if (next.singleModel || !el.single.value.trim()) {
+      draft.singleModel = next.singleModel;
+      el.single.value = next.singleModel;
     }
-    el.concurrency.value = gateway.concurrency; // free and local programs prefer fewer requests at a time
-    el.gatewayNote.textContent = gateway.note;
+    el.concurrency.value = next.concurrency; // free and local programs prefer fewer requests at a time
+    el.gatewayNote.textContent = gateway.note(globalThis.location?.origin ?? "");
     showNotice("");
     renderSeatRows();
     renderScribe();
